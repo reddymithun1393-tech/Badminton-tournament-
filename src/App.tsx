@@ -5,9 +5,16 @@ import { knockout, roundRobin, standings, validScore, type Match } from './lib/e
 const tables = ['players', 'tournaments', 'events', 'entries', 'entry_players', 'matches', 'settings'] as const
 type Data = Record<(typeof tables)[number], any[]>
 const db = supabase!
-const input = 'rounded border border-white/30 bg-[#0b1736] p-2'
-const btn = 'rounded bg-[#c6ff3d] px-3 py-2 font-semibold text-[#0b1736] disabled:opacity-40'
-const card = 'rounded-lg bg-white/5 p-4'
+const input = 'field'
+const btn = 'btn'
+const card = 'card'
+
+function Shuttle() {
+  return <div className="stage" aria-hidden="true"><div className="shuttle">
+    {Array.from({ length: 14 }, (_, i) => <i key={i} style={{ transform: `rotateY(${(i * 360) / 14}deg) translateZ(34px) rotateX(-22deg)` }} />)}
+    <b />
+  </div></div>
+}
 
 async function load(): Promise<Data> {
   const out = {} as Data
@@ -36,6 +43,15 @@ export default function App() {
   const [eid, setEid] = useState('')
 
   useEffect(() => {
+    const move = (e: PointerEvent) => {
+      const root = document.documentElement.style
+      root.setProperty('--x', String(e.clientX / innerWidth - 0.5))
+      root.setProperty('--y', String(e.clientY / innerHeight - 0.5))
+    }
+    addEventListener('pointermove', move)
+    return () => removeEventListener('pointermove', move)
+  }, [])
+  useEffect(() => {
     if (!supabase) return
     const { data: sub } = db.auth.onAuthStateChange((_, s) => setUser(!!s))
     return () => sub.subscription.unsubscribe()
@@ -56,9 +72,10 @@ export default function App() {
   }
 
   const shell = (body: ReactNode) => (
-    <main className="min-h-screen bg-[#0b1736] p-4 text-white">
+    <main className="min-h-screen p-4 text-white">
       <div className="mx-auto flex max-w-4xl flex-col gap-4">
-        <h1 className="text-3xl font-bold">6th Cross Smashers</h1>
+        <Shuttle />
+        <h1 className="title">6th Cross Smashers</h1>
         {msg && <p role="alert" className="text-orange-300">{msg}</p>}
         {body}
       </div>
@@ -66,7 +83,7 @@ export default function App() {
   )
   if (!supabase) return shell(<p>Add your Supabase details to .env, then restart.</p>)
   if (!user) return shell(
-    <form className="flex max-w-sm flex-col gap-3" onSubmit={async (e) => {
+    <form className="card mx-auto flex w-full max-w-sm flex-col gap-3" onSubmit={async (e) => {
       e.preventDefault()
       const f = new FormData(e.currentTarget)
       const { error } = await db.auth.signInWithPassword({ email: String(f.get('email')), password: String(f.get('password')) })
@@ -83,7 +100,7 @@ export default function App() {
   if (!cfg) return shell(<p>No access. Add this account to the organisers table.</p>)
   const tour = data.tournaments.find((t) => t.id === tid)
   const events = data.events.filter((e) => e.tournament_id === tid)
-  const event = events.find((e) => e.id === eid)
+  const event = events.find((e) => e.id === eid) ?? events[0]
   const playersOf = (entry: string) => data.entry_players.filter((p) => p.entry_id === entry)
     .sort((a, b) => a.slot - b.slot).map((p) => data.players.find((x) => x.id === p.player_id))
   const label = (entry: string | null) => (entry ? playersOf(entry).map((p) => p?.full_name).join(' / ') : 'To be decided')
@@ -91,21 +108,23 @@ export default function App() {
     .sort((a, b) => a.round_no - b.round_no || a.position - b.position)
   const entriesOf = (id: string) => data.entries.filter((e) => e.event_id === id)
 
-  async function addEvent(f: Record<string, string>) {
-    const size = f.category === 'doubles' ? 2 : 1
-    const lines = f.names.split('\n').map((l) => l.split('/').map((n) => n.trim()).filter(Boolean)).filter((l) => l.length)
-    const names = lines.flat().map((n) => n.toLowerCase())
-    const seeds = Number(f.seeds) || 0
-    if (lines.length < 2 || lines.some((l) => l.length !== size)) throw new Error(`Enter at least 2 lines with ${size} name(s) each`)
+  async function create(f: Record<string, string>) {
+    const teams = f.teams.split('\n').map((l) => l.split('/').map((n) => n.trim()).filter(Boolean)).filter((l) => l.length)
+    const names = teams.flat().map((n) => n.toLowerCase())
+    if (teams.length < 2 || teams.some((t) => t.length !== 2)) throw new Error('Enter at least 2 teams, each like Asha / Ravi')
     if (new Set(names).size !== names.length) throw new Error('A player is listed twice')
-    const id = crypto.randomUUID()
-    await check(db.from('events').insert({ id, tournament_id: tid, name: f.name, category: f.category, format: f.format }))
+    const tournament = crypto.randomUUID(), id = crypto.randomUUID()
+    await check(db.from('tournaments').insert({ id: tournament, name: f.name, held_on: f.held_on }))
     try {
-      for (const [i, line] of lines.entries()) {
+      await check(db.from('events').insert({ id, tournament_id: tournament, name: 'Doubles', category: 'doubles', format: f.format }))
+      const known = new Map(data!.players.map((p) => [p.full_name.toLowerCase(), p.id]))
+      const entries: string[] = []
+      for (const team of teams) {
         const entry = crypto.randomUUID()
-        await check(db.from('entries').insert({ id: entry, event_id: id, seed: i < seeds ? i + 1 : null }))
-        for (const [s, name] of line.entries()) {
-          let player = data!.players.find((p) => p.full_name.toLowerCase() === name.toLowerCase())?.id
+        entries.push(entry)
+        await check(db.from('entries').insert({ id: entry, event_id: id }))
+        for (const [s, name] of team.entries()) {
+          let player = known.get(name.toLowerCase())
           if (!player) {
             player = crypto.randomUUID()
             await check(db.from('players').insert({ id: player, full_name: name }))
@@ -113,20 +132,20 @@ export default function App() {
           await check(db.from('entry_players').insert({ entry_id: entry, event_id: id, player_id: player, slot: s + 1 }))
         }
       }
+      await check(db.from('matches').insert(f.format === 'round_robin' ? roundRobin(id, entries) : knockout(id, [], entries)))
     } catch (e) {
-      await db.from('events').delete().eq('id', id)
+      await db.from('tournaments').delete().eq('id', tournament)
       throw e
     }
-    setEid(id)
+    setTid(tournament)
   }
 
   async function draw() {
+    const eid = event!.id
     const list = entriesOf(eid)
-    if (matchesOf(eid).length && !confirm('Regenerate? All results in this category will be erased.')) return
-    const seeded = list.filter((e) => e.seed).sort((a, b) => a.seed - b.seed).map((e) => e.id)
-    const made = event!.format === 'round_robin'
-      ? roundRobin(eid, list.map((e) => e.id))
-      : knockout(eid, seeded, list.filter((e) => !e.seed).map((e) => e.id))
+    if (!confirm('Shuffle again? All results will be erased.')) return
+    const ids = list.map((e) => e.id)
+    const made = event!.format === 'round_robin' ? roundRobin(eid, ids) : knockout(eid, [], ids)
     await check(db.from('matches').delete().eq('event_id', eid))
     await check(db.from('matches').insert(made))
   }
@@ -138,19 +157,12 @@ export default function App() {
   }
 
   async function score(m: Match, f: Record<string, string>) {
-    let a = Number(f.a), b = Number(f.b)
-    if (f.type === 'walkover') [a, b] = f.side === 'a' ? [21, 0] : [0, 21]
-    if (f.type === 'retirement') {
-      const kept = f.side === 'a' ? b : a
-      const winner = Math.min(30, Math.max(21, kept + 2))
-      ;[a, b] = f.side === 'a' ? [winner, kept] : [kept, winner]
-    }
-    if (!validScore(a, b)) throw new Error('That is not a possible final score')
+    const a = Number(f.a), b = Number(f.b)
+    if (!validScore(a, b)) throw new Error('Not a possible score. Play to 21, win by 2, maximum 30.')
     const winner = a > b ? m.entry_a : m.entry_b
     const next = data!.matches.find((x) => x.id === m.winner_next_match)
-    if (next?.status !== undefined && next.status !== 'waiting' && m.winner_entry && m.winner_entry !== winner)
-      throw new Error('The next match has already started. Regenerate the category to change this winner.')
-    await update(m, { status: 'finished', result_type: f.type, score_a: a, score_b: b, winner_entry: winner })
+    if (next?.status === 'finished' && m.winner_entry !== winner) throw new Error('The next match is already played.')
+    await update(m, { status: 'finished', result_type: 'normal', score_a: a, score_b: b, winner_entry: winner })
   }
 
   // Winner and runner-up of a fully played category.
@@ -217,50 +229,36 @@ export default function App() {
     </section> : <>
       <section className={`${card} flex flex-col gap-3`}>
         <select className={input} value={tid} onChange={(e) => { setTid(e.target.value); setEid('') }}>
-          <option value="">Choose a tournament</option>
-          {data.tournaments.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.held_on}, {t.status})</option>)}
+          <option value="">Open a tournament</option>
+          {data.tournaments.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.held_on})</option>)}
         </select>
-        <form className="flex flex-wrap gap-2" onSubmit={submit((f) => check(db.from('tournaments').insert({ name: f.name, held_on: f.held_on })))}>
-          <input className={input} name="name" placeholder="New tournament name" required />
-          <input className={input} name="held_on" type="date" required />
-          <button className={btn}>Create</button>
-        </form>
-      </section>
-      {tour && <section className={`${card} flex flex-col gap-3`}>
-        <div className="flex flex-wrap gap-2">
-          {events.map((e) => <button key={e.id} className={e.id === eid ? btn : input} onClick={() => setEid(e.id)}>{e.name}</button>)}
-          <button className={input} onClick={() => run(locked
-            ? () => check(db.from('tournaments').update({ status: 'active', completed_at: null }).eq('id', tid))
-            : complete)}>{locked ? 'Reopen tournament' : 'Complete tournament'}</button>
-        </div>
-        {!locked && <details><summary>Add a category</summary>
-          <form className="mt-2 flex flex-col gap-2" onSubmit={submit(addEvent)}>
-            <input className={input} name="name" placeholder="Category name, e.g. Men's Doubles" required />
-            <select className={input} name="category"><option value="singles">Singles</option><option value="doubles">Doubles</option></select>
+        <details><summary>New tournament</summary>
+          <form className="mt-2 flex flex-col gap-2" onSubmit={submit(create)}>
+            <input className={input} name="name" placeholder="Tournament name" required />
+            <input className={input} name="held_on" type="date" required />
             <select className={input} name="format"><option value="single_elimination">Knockout</option><option value="round_robin">Round Robin</option></select>
-            <textarea className={input} name="names" rows={8} placeholder={'One entry per line. Doubles: Asha / Ravi\nPut seeded entries first.'} required />
-            <input className={input} name="seeds" type="number" min="0" placeholder="How many top lines are seeds?" />
-            <button className={btn}>Add category</button>
+            <textarea className={input} name="teams" rows={6} placeholder={'One team per line\nAsha / Ravi\nKiran / Manu'} required />
+            <button className={btn}>Create fixtures</button>
           </form>
-        </details>}
-      </section>}
+        </details>
+      </section>
+      {tour && <button className={btn} onClick={() => run(locked
+        ? () => check(db.from('tournaments').update({ status: 'active', completed_at: null }).eq('id', tid))
+        : complete)}>{locked ? 'Reopen tournament' : 'Finish tournament and update rankings'}</button>}
       {event && <section className="flex flex-col gap-3">
-        {!locked && <button className={btn} onClick={() => run(draw)}>{ms.length ? 'Regenerate fixtures' : 'Generate fixtures'}</button>}
+        {!locked && <button className={btn} onClick={() => run(draw)}>Shuffle fixtures</button>}
         {event.format === 'round_robin' && ms.length > 0 && <div className={card}>
           {table(['Entry', 'P', 'W', 'L', 'For', 'Against', 'Diff', 'Pts'],
-            standings(entriesOf(eid).map((e) => e.id), ms, cfg.table_win_points, cfg.table_loss_points)
+            standings(entriesOf(event.id).map((e) => e.id), ms, cfg.table_win_points, cfg.table_loss_points)
               .map((r) => [label(r.id), r.played, r.won, r.lost, r.for, r.against, r.for - r.against, r.pts]))}
         </div>}
         {ms.filter((m) => m.result_type !== 'bye').map((m) => <div key={`${m.id}-${m.version}`} className={card}>
           <p>Round {m.round_no}: <b>{label(m.entry_a)}</b> vs <b>{label(m.entry_b)}</b>
-            {m.status === 'finished' ? ` — ${m.score_a}–${m.score_b}` : m.status === 'on_court' ? ' — On court' : ''}</p>
-          {!locked && m.entry_a && m.entry_b && <form className="mt-2 flex flex-wrap gap-2" onSubmit={submit((f) => score(m, f))}>
-            {m.status === 'waiting' && <button type="button" className={input} onClick={() => run(() => update(m, { status: 'on_court' }))}>On court</button>}
-            <input className={`${input} w-20`} name="a" type="number" min="0" max="30" placeholder="Left" defaultValue={m.score_a ?? ''} />
-            <input className={`${input} w-20`} name="b" type="number" min="0" max="30" placeholder="Right" defaultValue={m.score_b ?? ''} />
-            <select className={input} name="type"><option value="normal">Played</option><option value="walkover">Walkover</option><option value="retirement">Retirement</option></select>
-            <select className={input} name="side"><option value="a">Left wins (walkover/retirement)</option><option value="b">Right wins (walkover/retirement)</option></select>
-            <button className={btn}>Save result</button>
+            {m.status === 'finished' ? ` — ${m.score_a}–${m.score_b}` : ''}</p>
+          {!locked && m.entry_a && m.entry_b && <form className="mt-2 flex gap-2" onSubmit={submit((f) => score(m, f))}>
+            <input className="field w-20" name="a" type="number" min="0" max="30" defaultValue={m.score_a ?? ''} aria-label="First team score" required />
+            <input className="field w-20" name="b" type="number" min="0" max="30" defaultValue={m.score_b ?? ''} aria-label="Second team score" required />
+            <button className={btn}>Save</button>
           </form>}
         </div>)}
       </section>}
