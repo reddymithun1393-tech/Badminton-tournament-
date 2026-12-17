@@ -162,6 +162,10 @@ export default function App() {
     const winner = a > b ? m.entry_a : m.entry_b
     const next = data!.matches.find((x) => x.id === m.winner_next_match)
     if (next?.status === 'finished' && m.winner_entry !== winner) throw new Error('The next match is already played.')
+    // A changed league result can change who plays the final.
+    const final = m.stage === 'round_robin' ? matchesOf(m.event_id).find((x) => x.stage !== 'round_robin') : undefined
+    if (final?.status === 'finished') throw new Error('The final is already played. Shuffle fixtures to start again.')
+    if (final) await check(db.from('matches').delete().eq('id', final.id))
     await update(m, { status: 'finished', result_type: 'normal', score_a: a, score_b: b, winner_entry: winner })
   }
 
@@ -169,10 +173,21 @@ export default function App() {
   function places(id: string) {
     const ms = matchesOf(id)
     if (!ms.length || ms.some((m) => m.status !== 'finished')) return []
-    if (ms[0].stage === 'round_robin')
-      return standings(entriesOf(id).map((e) => e.id), ms, cfg.table_win_points, cfg.table_loss_points).slice(0, 2).map((r) => r.id)
+    const league = ms.filter((m) => m.stage === 'round_robin')
+    if (league.length && league.length === ms.length) {
+      // Two teams have already played each other, so no separate final.
+      if (entriesOf(id).length > 2) return []
+      return standings(entriesOf(id).map((e) => e.id), ms, cfg.table_win_points, cfg.table_loss_points).map((r) => r.id)
+    }
     const final = ms[ms.length - 1]
     return [final.winner_entry!, final.winner_entry === final.entry_a ? final.entry_b! : final.entry_a!]
+  }
+
+  async function createFinal() {
+    const league = matchesOf(event!.id)
+    const [first, second] = standings(entriesOf(event!.id).map((e) => e.id), league, cfg.table_win_points, cfg.table_loss_points)
+    await check(db.from('matches').insert({ event_id: event!.id, stage: 'final', position: 0,
+      round_no: Math.max(...league.map((m) => m.round_no)) + 1, entry_a: first.id, entry_b: second.id }))
   }
 
   async function complete() {
@@ -249,11 +264,11 @@ export default function App() {
         {!locked && <button className={btn} onClick={() => run(draw)}>Shuffle fixtures</button>}
         {event.format === 'round_robin' && ms.length > 0 && <div className={card}>
           {table(['Entry', 'P', 'W', 'L', 'For', 'Against', 'Diff', 'Pts'],
-            standings(entriesOf(event.id).map((e) => e.id), ms, cfg.table_win_points, cfg.table_loss_points)
+            standings(entriesOf(event.id).map((e) => e.id), ms.filter((m) => m.stage === 'round_robin'), cfg.table_win_points, cfg.table_loss_points)
               .map((r) => [label(r.id), r.played, r.won, r.lost, r.for, r.against, r.for - r.against, r.pts]))}
         </div>}
         {ms.filter((m) => m.result_type !== 'bye').map((m) => <div key={`${m.id}-${m.version}`} className={card}>
-          <p>Round {m.round_no}: <b>{label(m.entry_a)}</b> vs <b>{label(m.entry_b)}</b>
+          <p>{event.format === 'round_robin' && m.stage !== 'round_robin' ? '🏆 Final' : `Round ${m.round_no}`}: <b>{label(m.entry_a)}</b> vs <b>{label(m.entry_b)}</b>
             {m.status === 'finished' ? ` — ${m.score_a}–${m.score_b}` : ''}</p>
           {!locked && m.entry_a && m.entry_b && <form className="mt-2 flex gap-2" onSubmit={submit((f) => score(m, f))}>
             <input className="field w-20" name="a" type="number" min="0" max="30" defaultValue={m.score_a ?? ''} aria-label="First team score" required />
@@ -261,6 +276,9 @@ export default function App() {
             <button className={btn}>Save</button>
           </form>}
         </div>)}
+        {!locked && event.format === 'round_robin' && entriesOf(event.id).length > 2 && ms.length > 0 &&
+          ms.every((m) => m.stage === 'round_robin' && m.status === 'finished') &&
+          <button className={btn} onClick={() => run(createFinal)}>Create final: top 2 teams</button>}
       </section>}
     </>}
   </>)
